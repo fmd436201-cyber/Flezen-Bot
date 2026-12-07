@@ -1,25 +1,23 @@
-import os
 import re
 import time
 import asyncio
 import requests
-from telethon import TelegramClient, events, Button
+from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
 # ================= কনফিগারেশন =================
-API_ID = int(os.environ.get("API_ID", 39821662))
-API_HASH = os.environ.get("API_HASH", "e6bb0d1ecbe7ba9c4f1d4406150075a0")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9058369898:AAEGEc8rLvuVqPOS4meImytwbYlDNSAnGA8")
+API_ID = 39821662
+API_HASH = "e6bb0d1ecbe7ba9c4f1d4406150075a0"
+BOT_TOKEN = "9058369898:AAEGEc8rLvuVqPOS4meImytwbYlDNSAnGA8"
+ADMIN_ID = 8656705096
 
-STRING_SESSION = os.environ.get(
-    "STRING_SESSION",
-    "1BVtsOHUBu4MIfwYIzvL7V-piJ_LauVCiVNkGQXfcxgUQ-7EM2efzBxVHqcweGcvTa0gd0eyG0_UeNr9MlO7g4kydpsW_RPYTNwukptUnfjDLCU-1weXAQOjHf7nnMUh2uoonFidA-OReEDGjKKVBcSnMW5Xxj58_5BxHDCXT9f1UDwlItcOb0Rf1Jh_S5je0lziVz4Rha2NArp91AdP0fpDHkb1TozQdhx6F0lhCYX28pQt2vDqxdaQvEuncZuACYVL9c_kMKC_-CY39oybinoG5MUT4S4nq7kkeABhAWFvfSycexL3DHRoib6FW1BKfM3SVTc_QL8gVwKj1x9V-wH-rTjeHdEI="
-).strip()
+STRING_SESSION = "1BVtsOHUBu4MIfwYIzvL7V-piJ_LauVCiVNkGQXfcxgUQ-7EM2efzBxVHqcweGcvTa0gd0eyG0_UeNr9MlO7g4kydpsW_RPYTNwukptUnfjDLCU-1weXAQOjHf7nnMUh2uoonFidA-OReEDGjKKVBcSnMW5Xxj58_5BxHDCXT9f1UDwlItcOb0Rf1Jh_S5je0lziVz4Rha2NArp91AdP0fpDHkb1TozQdhx6F0lhCYX28pQt2vDqxdaQvEuncZuACYVL9c_kMKC_-CY39oybinoG5MUT4S4nq7kkeABhAWFvfSycexL3DHRoib6FW1BKfM3SVTc_QL8gVwKj1x9V-wH-rTjeHdEI="
 
 FIREBASE_BASE = "https://flezen-auto-default-rtdb.asia-southeast1.firebasedatabase.app"
 VIDEOS_URL = f"{FIREBASE_BASE}/videos.json"
 SETTINGS_URL = f"{FIREBASE_BASE}/settings.json"
 MINI_APP_BASE = "https://flezen-auto.netlify.app"
+BOT_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 POST_CAPTION = """🎬 **Watch Full Viral Video!**
 
@@ -27,10 +25,7 @@ POST_CAPTION = """🎬 **Watch Full Viral Video!**
 {share_link}"""
 
 user_client = TelegramClient(StringSession(STRING_SESSION), API_ID, API_HASH)
-bot_client = TelegramClient("bot_session", API_ID, API_HASH)
-
-ADMIN_ID = None
-WAITING_FOR_CHANNEL = set()
+WAITING_FOR_CHANNEL = False
 
 
 def get_settings():
@@ -39,12 +34,11 @@ def get_settings():
         if isinstance(res, dict):
             return {
                 "auto_post": res.get("auto_post", False),
-                "channel_id": res.get("channel_id", ""),
-                "admin_id": res.get("admin_id", 0)
+                "channel_id": res.get("channel_id", "")
             }
     except Exception:
         pass
-    return {"auto_post": False, "channel_id": "", "admin_id": 0}
+    return {"auto_post": False, "channel_id": ""}
 
 
 def save_settings(data):
@@ -80,39 +74,33 @@ def build_admin_panel():
         "💡 *পুরনো বা নতুন যেকোনো ভিডিও যুক্ত করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
     )
 
-    buttons = [
-        [Button.inline(toggle_text, b"toggle_autopost")],
-        [Button.inline("📢 Public Channel সেট করুন", b"set_channel")],
-        [Button.inline("🔄 রিফ্রেশ স্ট্যাটাস", b"refresh_panel")]
-    ]
-    return text, buttons
+    reply_markup = {
+        "inline_keyboard": [
+            [{"text": toggle_text, "callback_data": "toggle_autopost"}],
+            [{"text": "📢 Public Channel সেট করুন", "callback_data": "set_channel"}],
+            [{"text": "🔄 রিফ্রেশ স্ট্যাটাস", "callback_data": "refresh_panel"}]
+        ]
+    }
+    return text, reply_markup
 
 
-async def process_and_save_video(photo_bytes, video_link):
-    target_chat = ADMIN_ID or get_settings().get("admin_id")
-    if not target_chat:
-        return None
+def send_bot_msg(chat_id, text, reply_markup=None, disable_preview=False):
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": disable_preview
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    try:
+        return requests.post(f"{BOT_API}/sendMessage", json=payload, timeout=15).json()
+    except Exception as e:
+        print("send_bot_msg error:", e)
+        return {}
 
-    tg_res = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-        data={"chat_id": target_chat, "disable_notification": True},
-        files={"photo": ("thumb.jpg", photo_bytes, "image/jpeg")},
-        timeout=20
-    ).json()
 
-    if not tg_res.get("ok"):
-        print("Telegram sendPhoto failed:", tg_res)
-        return None
-
-    file_id = tg_res["result"]["photo"][-1]["file_id"]
-    temp_msg_id = tg_res["result"]["message_id"]
-
-    requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/deleteMessage",
-        data={"chat_id": target_chat, "message_id": temp_msg_id},
-        timeout=10
-    )
-
+def save_video_with_file_id(file_id, video_link):
     video_id = str(int(time.time() * 1000))[-10:]
     thumb_url = f"{MINI_APP_BASE}/thumb/{file_id}.jpg"
     share_link = f"{MINI_APP_BASE}/?v={video_id}"
@@ -125,28 +113,49 @@ async def process_and_save_video(photo_bytes, video_link):
     }
     requests.post(VIDEOS_URL, json=payload, timeout=10)
 
-    await bot_client.send_message(
-        target_chat,
-        f"✅ **নতুন ভিডিও লাইভ হয়েছে!**\n🔗 **শেয়ার লিংক:** {share_link}"
+    send_bot_msg(
+        ADMIN_ID,
+        f"✅ **নতুন ভিডিও লাইভ হয়েছে!**\n🔗 **শেয়ার লিংক:** {share_link}",
+        disable_preview=True
     )
 
     settings = get_settings()
     if settings["auto_post"] and settings["channel_id"]:
-        try:
-            channel_target = settings["channel_id"]
-            if str(channel_target).lstrip("-").isdigit():
-                channel_target = int(channel_target)
-
-            await bot_client.send_message(
-                channel_target,
-                POST_CAPTION.format(share_link=share_link),
-                link_preview=True
-            )
-            await bot_client.send_message(target_chat, f"📢 পাবলিক চ্যানেলে (`{settings['channel_id']}`) অটো-পোস্ট সম্পন্ন হয়েছে!")
-        except Exception as e:
-            await bot_client.send_message(target_chat, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{e}`\n*(নিশ্চিত করুন বটটি চ্যানেলের Admin করা আছে)*")
+        res = send_bot_msg(
+            settings["channel_id"],
+            POST_CAPTION.format(share_link=share_link),
+            disable_preview=False
+        )
+        if res.get("ok"):
+            send_bot_msg(ADMIN_ID, f"📢 পাবলিক চ্যানেলে (`{settings['channel_id']}`) অটো-পোস্ট সম্পন্ন হয়েছে!")
+        else:
+            err = res.get("description", "Unknown error")
+            send_bot_msg(ADMIN_ID, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{err}`\n*(নিশ্চিত করুন বটটি চ্যানেলের Admin করা আছে)*")
 
     return share_link
+
+
+async def process_photo_bytes(photo_bytes, video_link):
+    tg_res = requests.post(
+        f"{BOT_API}/sendPhoto",
+        data={"chat_id": ADMIN_ID, "disable_notification": True},
+        files={"photo": ("thumb.jpg", photo_bytes, "image/jpeg")},
+        timeout=20
+    ).json()
+
+    if not tg_res.get("ok"):
+        print("Telegram sendPhoto failed:", tg_res)
+        return
+
+    file_id = tg_res["result"]["photo"][-1]["file_id"]
+    temp_msg_id = tg_res["result"]["message_id"]
+
+    requests.post(
+        f"{BOT_API}/deleteMessage",
+        json={"chat_id": ADMIN_ID, "message_id": temp_msg_id},
+        timeout=10
+    )
+    save_video_with_file_id(file_id, video_link)
 
 
 # ১. @FlezenUploadBot থেকে অটোমেটিক ভিডিও ধরা
@@ -157,92 +166,106 @@ async def flezen_auto_handler(event):
         if match:
             video_link = match.group(0)
             photo_bytes = await event.download_media(bytes)
-            await process_and_save_video(photo_bytes, video_link)
+            await process_photo_bytes(photo_bytes, video_link)
 
 
-# ২. বট অ্যাডমিন প্যানেল (/start বা /admin)
-@bot_client.on(events.NewMessage(pattern=r"^/(start|admin)$"))
-async def admin_command_handler(event):
-    if event.sender_id != ADMIN_ID:
-        return
-    WAITING_FOR_CHANNEL.discard(event.sender_id)
-    text, buttons = build_admin_panel()
-    await event.respond(text, buttons=buttons)
+# ২. বট অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোড পোলিং লুপ (কোনো API_ID এরর ছাড়াই চলবে)
+async def bot_polling_loop():
+    global WAITING_FOR_CHANNEL
+    offset = 0
+    print("✅ Bot Admin Panel Active (HTTP API)!")
 
+    while True:
+        try:
+            resp = await asyncio.to_thread(
+                requests.get,
+                f"{BOT_API}/getUpdates",
+                params={"offset": offset, "timeout": 25},
+                timeout=35
+            )
+            data = resp.json()
+            if not data.get("ok"):
+                await asyncio.sleep(2)
+                continue
 
-# ৩. অ্যাডমিন প্যানেল বাটন হ্যান্ডলার
-@bot_client.on(events.CallbackQuery)
-async def callback_handler(event):
-    if event.sender_id != ADMIN_ID:
-        await event.answer("Unauthorized!", alert=True)
-        return
+            for update in data.get("result", []):
+                offset = update["update_id"] + 1
 
-    data = event.data.decode("utf-8")
+                # বাটন ক্লিক (Callback Query)
+                if "callback_query" in update:
+                    cq = update["callback_query"]
+                    user_id = cq["from"]["id"]
+                    cq_id = cq["id"]
+                    msg_id = cq["message"]["message_id"]
+                    chat_id = cq["message"]["chat"]["id"]
+                    action = cq.get("data", "")
 
-    if data == "toggle_autopost":
-        settings = get_settings()
-        new_state = not settings["auto_post"]
-        if new_state and not settings["channel_id"]:
-            await event.answer("⚠️ আগে Public Channel সেট করুন!", alert=True)
-            return
-        save_settings({"auto_post": new_state})
-        text, buttons = build_admin_panel()
-        await event.edit(text, buttons=buttons)
-        await event.answer(f"Auto Post {'চালু' if new_state else 'বন্ধ'} করা হয়েছে!")
+                    if user_id != ADMIN_ID:
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "Unauthorized!", "show_alert": True})
+                        continue
 
-    elif data == "set_channel":
-        WAITING_FOR_CHANNEL.add(event.sender_id)
-        await event.respond(
-            "📢 আপনার পাবলিক চ্যানেলের **Username** (যেমন: `@yourchannel`) অথবা **Channel ID** (যেমন: `-1001234567890`) লিখে পাঠান:\n\n"
-            "*(বিঃদ্রঃ বটটিকে অবশ্যই ওই চ্যানেলের Admin বানাতে হবে)*"
-        )
-        await event.answer()
+                    if action == "toggle_autopost":
+                        settings = get_settings()
+                        new_state = not settings["auto_post"]
+                        if new_state and not settings["channel_id"]:
+                            requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "⚠️ আগে Public Channel সেট করুন!", "show_alert": True})
+                            continue
+                        save_settings({"auto_post": new_state})
+                        text, markup = build_admin_panel()
+                        requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": f"Auto Post {'চালু' if new_state else 'বন্ধ'} করা হয়েছে!"})
 
-    elif data == "refresh_panel":
-        text, buttons = build_admin_panel()
-        await event.edit(text, buttons=buttons)
-        await event.answer("আপডেট হয়েছে!")
+                    elif action == "set_channel":
+                        WAITING_FOR_CHANNEL = True
+                        send_bot_msg(chat_id, "📢 আপনার পাবলিক চ্যানেলের **Username** (যেমন: `@yourchannel`) অথবা **Channel ID** (যেমন: `-1001234567890`) লিখে পাঠান:\n\n*(বিঃদ্রঃ বটটিকে অবশ্যই ওই চ্যানেলের Admin বানাতে হবে)*")
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id})
 
+                    elif action == "refresh_panel":
+                        text, markup = build_admin_panel()
+                        requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "আপডেট হয়েছে!"})
 
-# ৪. চ্যানেল আইডি সেভ এবং ম্যানুয়াল ছবি+লিংক আপলোড হ্যান্ডলার
-@bot_client.on(events.NewMessage)
-async def bot_message_handler(event):
-    if event.sender_id != ADMIN_ID or (event.text and event.text.startswith("/")):
-        return
+                # মেসেজ হ্যান্ডলার
+                elif "message" in update:
+                    msg = update["message"]
+                    user_id = msg.get("from", {}).get("id")
+                    chat_id = msg.get("chat", {}).get("id")
+                    text = msg.get("text", "")
+                    caption = msg.get("caption", "")
 
-    if event.sender_id in WAITING_FOR_CHANNEL and event.text:
-        channel_val = event.text.strip()
-        save_settings({"channel_id": channel_val})
-        WAITING_FOR_CHANNEL.discard(event.sender_id)
-        await event.respond(f"✅ পাবলিক চ্যানেল সেট হয়েছে: `{channel_val}`")
-        text, buttons = build_admin_panel()
-        await event.respond(text, buttons=buttons)
-        return
+                    if user_id != ADMIN_ID:
+                        continue
 
-    if event.photo and event.text:
-        match = re.search(r"https?://flezen\.com/s/[A-Za-z0-9_-]+", event.text)
-        if match:
-            wait_msg = await event.respond("⏳ ভিডিওটি প্রসেস ও আপলোড হচ্ছে...")
-            video_link = match.group(0)
-            photo_bytes = await event.download_media(bytes)
-            await process_and_save_video(photo_bytes, video_link)
-            await wait_msg.delete()
+                    if text in ("/start", "/admin"):
+                        WAITING_FOR_CHANNEL = False
+                        panel_text, markup = build_admin_panel()
+                        send_bot_msg(chat_id, panel_text, reply_markup=markup)
+
+                    elif WAITING_FOR_CHANNEL and text and not text.startswith("/"):
+                        channel_val = text.strip()
+                        save_settings({"channel_id": channel_val})
+                        WAITING_FOR_CHANNEL = False
+                        send_bot_msg(chat_id, f"✅ পাবলিক চ্যানেল সেট হয়েছে: `{channel_val}`")
+                        panel_text, markup = build_admin_panel()
+                        send_bot_msg(chat_id, panel_text, reply_markup=markup)
+
+                    elif "photo" in msg and caption:
+                        match = re.search(r"https?://flezen\.com/s/[A-Za-z0-9_-]+", caption)
+                        if match:
+                            file_id = msg["photo"][-1]["file_id"]
+                            save_video_with_file_id(file_id, match.group(0))
+
+        except Exception as e:
+            print("Polling error:", e)
+            await asyncio.sleep(3)
 
 
 async def main():
-    global ADMIN_ID
     await user_client.start()
-    me = await user_client.get_me()
-    ADMIN_ID = me.id
-    save_settings({"admin_id": ADMIN_ID})
     print(f"✅ User Client Active | Admin ID: {ADMIN_ID}")
-
-    await bot_client.start(bot_token=BOT_TOKEN)
-    print("✅ Bot Admin Panel Active!")
-
     await asyncio.gather(
         user_client.run_until_disconnected(),
-        bot_client.run_until_disconnected()
+        bot_polling_loop()
     )
 
 
