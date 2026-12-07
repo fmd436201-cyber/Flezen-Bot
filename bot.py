@@ -25,7 +25,7 @@ POST_CAPTION = """🎬 **Watch Full Viral Video!**
 {share_link}"""
 
 user_client = TelegramClient(StringSession(STRING_SESSION), API_ID, API_HASH)
-WAITING_FOR_CHANNEL = False
+ADMIN_STATE = None  # "WAITING_CHANNEL" অথবা "WAITING_AD_LINK"
 
 
 def get_settings():
@@ -34,11 +34,12 @@ def get_settings():
         if isinstance(res, dict):
             return {
                 "auto_post": res.get("auto_post", False),
-                "channel_id": res.get("channel_id", "")
+                "channel_id": res.get("channel_id", ""),
+                "ad_link": res.get("ad_link", "")
             }
     except Exception:
         pass
-    return {"auto_post": False, "channel_id": ""}
+    return {"auto_post": False, "channel_id": "", "ad_link": ""}
 
 
 def save_settings(data):
@@ -63,28 +64,31 @@ def build_admin_panel():
     auto_status = "✅ চালু (ON)" if settings["auto_post"] else "❌ বন্ধ (OFF)"
     toggle_text = "🔴 Auto Post বন্ধ করুন" if settings["auto_post"] else "🟢 Auto Post চালু করুন"
     channel_display = settings["channel_id"] if settings["channel_id"] else "সেট করা নেই"
+    ad_display = settings["ad_link"] if settings["ad_link"] else "সেট করা নেই"
     total_videos = get_video_count()
 
     text = (
         "⚙️ **Viral Video Hub — Admin Panel**\n\n"
         f"📢 **Public Channel:** `{channel_display}`\n"
         f"🚀 **Channel Auto Post:** {auto_status}\n"
+        f"💰 **Ads Link:** `{ad_display}`\n"
         f"🤖 **Auto Monitor:** ✅ সচল\n"
         f"🎬 **মোট সেভ করা ভিডিও:** `{total_videos} টি`\n\n"
-        "💡 *পুরনো বা নতুন যেকোনো ভিডিও যুক্ত করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
+        "💡 *পুরনো বা নতুন ভিডিও যোগ করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
     )
 
     reply_markup = {
         "inline_keyboard": [
             [{"text": toggle_text, "callback_data": "toggle_autopost"}],
             [{"text": "📢 Public Channel সেট করুন", "callback_data": "set_channel"}],
+            [{"text": "💰 Ads Link সেট / পরিবর্তন করুন", "callback_data": "set_ad_link"}],
             [{"text": "🔄 রিফ্রেশ স্ট্যাটাস", "callback_data": "refresh_panel"}]
         ]
     }
     return text, reply_markup
 
 
-def send_bot_msg(chat_id, text, reply_markup=None, disable_preview=False):
+def send_bot_msg(chat_id, text, reply_markup=None, disable_preview=True):
     payload = {
         "chat_id": chat_id,
         "text": text,
@@ -169,9 +173,9 @@ async def flezen_auto_handler(event):
             await process_photo_bytes(photo_bytes, video_link)
 
 
-# ২. বট অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোড পোলিং লুপ (কোনো API_ID এরর ছাড়াই চলবে)
+# ২. বট অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোড পোলিং লুপ
 async def bot_polling_loop():
-    global WAITING_FOR_CHANNEL
+    global ADMIN_STATE
     offset = 0
     print("✅ Bot Admin Panel Active (HTTP API)!")
 
@@ -216,8 +220,17 @@ async def bot_polling_loop():
                         requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": f"Auto Post {'চালু' if new_state else 'বন্ধ'} করা হয়েছে!"})
 
                     elif action == "set_channel":
-                        WAITING_FOR_CHANNEL = True
+                        ADMIN_STATE = "WAITING_CHANNEL"
                         send_bot_msg(chat_id, "📢 আপনার পাবলিক চ্যানেলের **Username** (যেমন: `@yourchannel`) অথবা **Channel ID** (যেমন: `-1001234567890`) লিখে পাঠান:\n\n*(বিঃদ্রঃ বটটিকে অবশ্যই ওই চ্যানেলের Admin বানাতে হবে)*")
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id})
+
+                    elif action == "set_ad_link":
+                        ADMIN_STATE = "WAITING_AD_LINK"
+                        send_bot_msg(
+                            chat_id,
+                            "💰 আপনার **Adsterra / Monetag Direct Link** টি পেস্ট করে পাঠান (যেমন: `https://...`):\n\n"
+                            "*(অ্যাড লিংক বন্ধ/রিমুভ করতে চাইলে `off` লিখে পাঠান)*"
+                        )
                         requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id})
 
                     elif action == "refresh_panel":
@@ -237,15 +250,32 @@ async def bot_polling_loop():
                         continue
 
                     if text in ("/start", "/admin"):
-                        WAITING_FOR_CHANNEL = False
+                        ADMIN_STATE = None
                         panel_text, markup = build_admin_panel()
                         send_bot_msg(chat_id, panel_text, reply_markup=markup)
 
-                    elif WAITING_FOR_CHANNEL and text and not text.startswith("/"):
+                    elif ADMIN_STATE == "WAITING_CHANNEL" and text and not text.startswith("/"):
                         channel_val = text.strip()
                         save_settings({"channel_id": channel_val})
-                        WAITING_FOR_CHANNEL = False
+                        ADMIN_STATE = None
                         send_bot_msg(chat_id, f"✅ পাবলিক চ্যানেল সেট হয়েছে: `{channel_val}`")
+                        panel_text, markup = build_admin_panel()
+                        send_bot_msg(chat_id, panel_text, reply_markup=markup)
+
+                    elif ADMIN_STATE == "WAITING_AD_LINK" and text and not text.startswith("/"):
+                        val = text.strip()
+                        if val.lower() == "off":
+                            save_settings({"ad_link": ""})
+                            ADMIN_STATE = None
+                            send_bot_msg(chat_id, "🔴 Ads Link রিমুভ করা হয়েছে।")
+                        elif val.startswith("http://") or val.startswith("https://"):
+                            save_settings({"ad_link": val})
+                            ADMIN_STATE = None
+                            send_bot_msg(chat_id, f"✅ নতুন Ads Link সেট হয়েছে:\n`{val}`")
+                        else:
+                            send_bot_msg(chat_id, "⚠️ সঠিক লিংক দিন (`http://` বা `https://` দিয়ে শুরু হতে হবে) অথবা বন্ধ করতে `off` লিখুন।")
+                            continue
+
                         panel_text, markup = build_admin_panel()
                         send_bot_msg(chat_id, panel_text, reply_markup=markup)
 
