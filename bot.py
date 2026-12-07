@@ -10,23 +10,23 @@ from telethon.sessions import StringSession
 API_ID = int(os.environ.get("API_ID", 39821662))
 API_HASH = os.environ.get("API_HASH", "e6bb0d1ecbe7ba9c4f1d4406150075a0")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9058369898:AAEGEc8rLvuVqPOS4meImytwbYlDNSAnGA8")
-SESSION_STRING = os.environ.get("SESSION_STRING", "")
+
+STRING_SESSION = os.environ.get(
+    "STRING_SESSION",
+    "1BVtsOHUBu4MIfwYIzvL7V-piJ_LauVCiVNkGQXfcxgUQ-7EM2efzBxVHqcweGcvTa0gd0eyG0_UeNr9MlO7g4kydpsW_RPYTNwukptUnfjDLCU-1weXAQOjHf7nnMUh2uoonFidA-OReEDGjKKVBcSnMW5Xxj58_5BxHDCXT9f1UDwlItcOb0Rf1Jh_S5je0lziVz4Rha2NArp91AdP0fpDHkb1TozQdhx6F0lhCYX28pQt2vDqxdaQvEuncZuACYVL9c_kMKC_-CY39oybinoG5MUT4S4nq7kkeABhAWFvfSycexL3DHRoib6FW1BKfM3SVTc_QL8gVwKj1x9V-wH-rTjeHdEI="
+).strip()
 
 FIREBASE_BASE = "https://flezen-auto-default-rtdb.asia-southeast1.firebasedatabase.app"
 VIDEOS_URL = f"{FIREBASE_BASE}/videos.json"
 SETTINGS_URL = f"{FIREBASE_BASE}/settings.json"
 MINI_APP_BASE = "https://flezen-auto.netlify.app"
 
-# অটো-পোস্ট ক্যাপশন টেমপ্লেট
 POST_CAPTION = """🎬 **Watch Full Viral Video!**
 
 👇 নিচের লিংকে ক্লিক করে ভিডিওটি দেখে নিন:
 {share_link}"""
 
-# ইউজার ক্লায়েন্ট (FlezenUploadBot মনিটর করার জন্য)
-user_client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
-
-# বট ক্লায়েন্ট (অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোডের জন্য)
+user_client = TelegramClient(StringSession(STRING_SESSION), API_ID, API_HASH)
 bot_client = TelegramClient("bot_session", API_ID, API_HASH)
 
 ADMIN_ID = None
@@ -39,11 +39,12 @@ def get_settings():
         if isinstance(res, dict):
             return {
                 "auto_post": res.get("auto_post", False),
-                "channel_id": res.get("channel_id", "")
+                "channel_id": res.get("channel_id", ""),
+                "admin_id": res.get("admin_id", 0)
             }
     except Exception:
         pass
-    return {"auto_post": False, "channel_id": ""}
+    return {"auto_post": False, "channel_id": "", "admin_id": 0}
 
 
 def save_settings(data):
@@ -74,8 +75,9 @@ def build_admin_panel():
         "⚙️ **Viral Video Hub — Admin Panel**\n\n"
         f"📢 **Public Channel:** `{channel_display}`\n"
         f"🚀 **Channel Auto Post:** {auto_status}\n"
+        f"🤖 **Auto Monitor:** ✅ সচল\n"
         f"🎬 **মোট সেভ করা ভিডিও:** `{total_videos} টি`\n\n"
-        "💡 *যেকোনো পুরনো বা নতুন ভিডিও যুক্ত করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
+        "💡 *পুরনো বা নতুন যেকোনো ভিডিও যুক্ত করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
     )
 
     buttons = [
@@ -87,10 +89,13 @@ def build_admin_panel():
 
 
 async def process_and_save_video(photo_bytes, video_link):
-    # বটের মাধ্যমে ছবি আপলোড করে স্থায়ী file_id নেওয়া
+    target_chat = ADMIN_ID or get_settings().get("admin_id")
+    if not target_chat:
+        return None
+
     tg_res = requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-        data={"chat_id": ADMIN_ID, "disable_notification": True},
+        data={"chat_id": target_chat, "disable_notification": True},
         files={"photo": ("thumb.jpg", photo_bytes, "image/jpeg")},
         timeout=20
     ).json()
@@ -102,10 +107,9 @@ async def process_and_save_video(photo_bytes, video_link):
     file_id = tg_res["result"]["photo"][-1]["file_id"]
     temp_msg_id = tg_res["result"]["message_id"]
 
-    # বটের চ্যাট থেকে অস্থায়ী ছবিটি মুছে ফেলা
     requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/deleteMessage",
-        data={"chat_id": ADMIN_ID, "message_id": temp_msg_id},
+        data={"chat_id": target_chat, "message_id": temp_msg_id},
         timeout=10
     )
 
@@ -121,13 +125,11 @@ async def process_and_save_video(photo_bytes, video_link):
     }
     requests.post(VIDEOS_URL, json=payload, timeout=10)
 
-    # অ্যাডমিনকে কনফার্মেশন পাঠানো
     await bot_client.send_message(
-        ADMIN_ID,
+        target_chat,
         f"✅ **নতুন ভিডিও লাইভ হয়েছে!**\n🔗 **শেয়ার লিংক:** {share_link}"
     )
 
-    # Auto Post চালু থাকলে পাবলিক চ্যানেলে পোস্ট করা
     settings = get_settings()
     if settings["auto_post"] and settings["channel_id"]:
         try:
@@ -140,9 +142,9 @@ async def process_and_save_video(photo_bytes, video_link):
                 POST_CAPTION.format(share_link=share_link),
                 link_preview=True
             )
-            await bot_client.send_message(ADMIN_ID, f"📢 পাবলিক চ্যানেলে (`{settings['channel_id']}`) অটো-পোস্ট সম্পন্ন হয়েছে!")
+            await bot_client.send_message(target_chat, f"📢 পাবলিক চ্যানেলে (`{settings['channel_id']}`) অটো-পোস্ট সম্পন্ন হয়েছে!")
         except Exception as e:
-            await bot_client.send_message(ADMIN_ID, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{e}`\n*(নিশ্চিত করুন বটটি চ্যানেলের Admin করা আছে)*")
+            await bot_client.send_message(target_chat, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{e}`\n*(নিশ্চিত করুন বটটি চ্যানেলের Admin করা আছে)*")
 
     return share_link
 
@@ -158,7 +160,7 @@ async def flezen_auto_handler(event):
             await process_and_save_video(photo_bytes, video_link)
 
 
-# ২. বট কমান্ড (/start বা /admin)
+# ২. বট অ্যাডমিন প্যানেল (/start বা /admin)
 @bot_client.on(events.NewMessage(pattern=r"^/(start|admin)$"))
 async def admin_command_handler(event):
     if event.sender_id != ADMIN_ID:
@@ -205,10 +207,9 @@ async def callback_handler(event):
 # ৪. চ্যানেল আইডি সেভ এবং ম্যানুয়াল ছবি+লিংক আপলোড হ্যান্ডলার
 @bot_client.on(events.NewMessage)
 async def bot_message_handler(event):
-    if event.sender_id != ADMIN_ID or event.text.startswith("/"):
+    if event.sender_id != ADMIN_ID or (event.text and event.text.startswith("/")):
         return
 
-    # চ্যানেল সেট করার ইনপুট নেওয়া
     if event.sender_id in WAITING_FOR_CHANNEL and event.text:
         channel_val = event.text.strip()
         save_settings({"channel_id": channel_val})
@@ -218,7 +219,6 @@ async def bot_message_handler(event):
         await event.respond(text, buttons=buttons)
         return
 
-    # নিজে ছবি ও ক্যাপশনে লিংক পাঠালে সরাসরি সেভ করা
     if event.photo and event.text:
         match = re.search(r"https?://flezen\.com/s/[A-Za-z0-9_-]+", event.text)
         if match:
@@ -234,6 +234,7 @@ async def main():
     await user_client.start()
     me = await user_client.get_me()
     ADMIN_ID = me.id
+    save_settings({"admin_id": ADMIN_ID})
     print(f"✅ User Client Active | Admin ID: {ADMIN_ID}")
 
     await bot_client.start(bot_token=BOT_TOKEN)
