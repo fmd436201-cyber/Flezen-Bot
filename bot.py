@@ -1,7 +1,9 @@
 import re
 import time
+import random
 import asyncio
 import requests
+from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
@@ -19,27 +21,41 @@ SETTINGS_URL = f"{FIREBASE_BASE}/settings.json"
 MINI_APP_BASE = "https://flezen-auto.netlify.app"
 BOT_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
+# বাংলাদেশ টাইমজোন (UTC+6)
+BD_TZ = timezone(timedelta(hours=6))
+
 POST_CAPTION = """🎬 **Watch Full Viral Video!**
 
 👇 নিচের লিংকে ক্লিক করে ভিডিওটি দেখে নিন:
 {share_link}"""
 
 user_client = TelegramClient(StringSession(STRING_SESSION), API_ID, API_HASH)
-ADMIN_STATE = None  # "WAITING_CHANNEL" অথবা "WAITING_AD_LINK"
+ADMIN_STATE = None  # "WAITING_CHANNEL", "WAITING_AD_LINK", "WAITING_SCHEDULE"
 
 
 def get_settings():
     try:
         res = requests.get(SETTINGS_URL, timeout=10).json()
         if isinstance(res, dict):
+            schedules = res.get("schedules", [])
+            if not isinstance(schedules, list):
+                schedules = []
             return {
                 "auto_post": res.get("auto_post", False),
+                "schedule_enabled": res.get("schedule_enabled", False),
                 "channel_id": res.get("channel_id", ""),
-                "ad_link": res.get("ad_link", "")
+                "ad_link": res.get("ad_link", ""),
+                "schedules": schedules
             }
     except Exception:
         pass
-    return {"auto_post": False, "channel_id": "", "ad_link": ""}
+    return {
+        "auto_post": False,
+        "schedule_enabled": False,
+        "channel_id": "",
+        "ad_link": "",
+        "schedules": []
+    }
 
 
 def save_settings(data):
@@ -49,39 +65,75 @@ def save_settings(data):
         print(f"Settings save error: {e}")
 
 
-def get_video_count():
+def get_all_videos():
     try:
         res = requests.get(VIDEOS_URL, timeout=10).json()
         if isinstance(res, dict):
-            return len(res)
+            return [v for v in res.values() if isinstance(v, dict) and v.get("id") and v.get("link")]
     except Exception:
         pass
-    return 0
+    return []
+
+
+def format_time_12h(time_24):
+    try:
+        dt = datetime.strptime(time_24, "%H:%M")
+        return dt.strftime("%I:%M %p")
+    except Exception:
+        return time_24
+
+
+def parse_user_time(time_str):
+    t = time_str.strip().upper()
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+        try:
+            dt = datetime.strptime(t, fmt)
+            return dt.strftime("%H:%M")
+        except ValueError:
+            continue
+    return None
 
 
 def build_admin_panel():
     settings = get_settings()
     auto_status = "✅ চালু (ON)" if settings["auto_post"] else "❌ বন্ধ (OFF)"
-    toggle_text = "🔴 Auto Post বন্ধ করুন" if settings["auto_post"] else "🟢 Auto Post চালু করুন"
+    toggle_text = "🔴 Instant Auto Post বন্ধ করুন" if settings["auto_post"] else "🟢 Instant Auto Post চালু করুন"
+
+    sched_status = "✅ চালু (ON)" if settings["schedule_enabled"] else "❌ বন্ধ (OFF)"
+    sched_toggle_text = "⏸ Schedule Post বন্ধ করুন" if settings["schedule_enabled"] else "▶️ Schedule Post চালু করুন"
+
     channel_display = settings["channel_id"] if settings["channel_id"] else "সেট করা নেই"
     ad_display = settings["ad_link"] if settings["ad_link"] else "সেট করা নেই"
-    total_videos = get_video_count()
+    videos = get_all_videos()
+
+    schedules = settings["schedules"]
+    if schedules:
+        sched_lines = "\n".join(
+            [f"   • `{format_time_12h(s['time'])}` ➔ **{s['count']} টি** র‍্যান্ডম পোস্ট" for s in schedules]
+        )
+    else:
+        sched_lines = "   • কোনো শিডিউল সেট করা নেই"
 
     text = (
         "⚙️ **Viral Video Hub — Admin Panel**\n\n"
         f"📢 **Public Channel:** `{channel_display}`\n"
-        f"🚀 **Channel Auto Post:** {auto_status}\n"
+        f"🚀 **Instant Auto Post (নতুন ভিডিও):** {auto_status}\n"
+        f"⏰ **Scheduled Random Post (পুরনো ভিডিও):** {sched_status}\n"
         f"💰 **Ads Link:** `{ad_display}`\n"
-        f"🤖 **Auto Monitor:** ✅ সচল\n"
-        f"🎬 **মোট সেভ করা ভিডিও:** `{total_videos} টি`\n\n"
-        "💡 *পুরনো বা নতুন ভিডিও যোগ করতে সরাসরি এই বটে থাম্বনেইল ছবি পাঠিয়ে ক্যাপশনে Flezen লিংক দিন।*"
+        f"🎬 **মোট সেভ করা ভিডিও:** `{len(videos)} টি`\n\n"
+        f"🕒 **সেট করা শিডিউল (BD Time):**\n{sched_lines}"
     )
 
     reply_markup = {
         "inline_keyboard": [
             [{"text": toggle_text, "callback_data": "toggle_autopost"}],
-            [{"text": "📢 Public Channel সেট করুন", "callback_data": "set_channel"}],
-            [{"text": "💰 Ads Link সেট / পরিবর্তন করুন", "callback_data": "set_ad_link"}],
+            [{"text": sched_toggle_text, "callback_data": "toggle_schedule"}],
+            [{"text": "⏰ শিডিউল টাইম ও পোস্ট সংখ্যা যোগ করুন", "callback_data": "add_schedule"}],
+            [{"text": "🗑 সব শিডিউল মুছুন", "callback_data": "clear_schedules"}],
+            [
+                {"text": "📢 Channel সেট", "callback_data": "set_channel"},
+                {"text": "💰 Ads Link সেট", "callback_data": "set_ad_link"}
+            ],
             [{"text": "🔄 রিফ্রেশ স্ট্যাটাস", "callback_data": "refresh_panel"}]
         ]
     }
@@ -102,6 +154,15 @@ def send_bot_msg(chat_id, text, reply_markup=None, disable_preview=True):
     except Exception as e:
         print("send_bot_msg error:", e)
         return {}
+
+
+def post_video_to_channel(channel_id, video_id):
+    share_link = f"{MINI_APP_BASE}/?v={video_id}"
+    return send_bot_msg(
+        channel_id,
+        POST_CAPTION.format(share_link=share_link),
+        disable_preview=False
+    )
 
 
 def save_video_with_file_id(file_id, video_link):
@@ -125,16 +186,12 @@ def save_video_with_file_id(file_id, video_link):
 
     settings = get_settings()
     if settings["auto_post"] and settings["channel_id"]:
-        res = send_bot_msg(
-            settings["channel_id"],
-            POST_CAPTION.format(share_link=share_link),
-            disable_preview=False
-        )
+        res = post_video_to_channel(settings["channel_id"], video_id)
         if res.get("ok"):
             send_bot_msg(ADMIN_ID, f"📢 পাবলিক চ্যানেলে (`{settings['channel_id']}`) অটো-পোস্ট সম্পন্ন হয়েছে!")
         else:
             err = res.get("description", "Unknown error")
-            send_bot_msg(ADMIN_ID, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{err}`\n*(নিশ্চিত করুন বটটি চ্যানেলের Admin করা আছে)*")
+            send_bot_msg(ADMIN_ID, f"⚠️ চ্যানেলে অটো-পোস্ট ব্যর্থ হয়েছে: `{err}`")
 
     return share_link
 
@@ -148,7 +205,6 @@ async def process_photo_bytes(photo_bytes, video_link):
     ).json()
 
     if not tg_res.get("ok"):
-        print("Telegram sendPhoto failed:", tg_res)
         return
 
     file_id = tg_res["result"]["photo"][-1]["file_id"]
@@ -173,7 +229,66 @@ async def flezen_auto_handler(event):
             await process_photo_bytes(photo_bytes, video_link)
 
 
-# ২. বট অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোড পোলিং লুপ
+# ২. শিডিউল অটো-পোস্ট ব্যাকগ্রাউন্ড লুপ (পুরনো ভিডিও থেকে র‍্যান্ডম পোস্ট)
+async def scheduled_poster_loop():
+    executed_slots = set()  # ফরম্যাট: "YYYY-MM-DD_HH:MM"
+    print("⏰ Scheduled Random Poster Active (BD Time UTC+6)!")
+
+    while True:
+        try:
+            now_bd = datetime.now(BD_TZ)
+            current_hm = now_bd.strftime("%H:%M")
+            slot_key = now_bd.strftime("%Y-%m-%d_%H:%M")
+
+            # মেমোরি পরিষ্কার রাখতে পুরনো দিনের কী মুছে ফেলা
+            if len(executed_slots) > 50:
+                today_prefix = now_bd.strftime("%Y-%m-%d")
+                executed_slots = {k for k in executed_slots if k.startswith(today_prefix)}
+
+            if slot_key not in executed_slots:
+                settings = await asyncio.to_thread(get_settings)
+                if settings["schedule_enabled"] and settings["channel_id"] and settings["schedules"]:
+                    matched = [s for s in settings["schedules"] if s.get("time") == current_hm]
+                    if matched:
+                        executed_slots.add(slot_key)
+                        total_to_post = sum(int(s.get("count", 1)) for s in matched)
+                        videos = await asyncio.to_thread(get_all_videos)
+
+                        if videos:
+                            sample_size = min(total_to_post, len(videos))
+                            chosen_videos = random.sample(videos, sample_size)
+                            posted_ok = 0
+
+                            for vid in chosen_videos:
+                                res = await asyncio.to_thread(
+                                    post_video_to_channel,
+                                    settings["channel_id"],
+                                    vid["id"]
+                                )
+                                if res.get("ok"):
+                                    posted_ok += 1
+                                await asyncio.sleep(2)  # ফ্লাড লিমিট এড়াতে ২ সেকেন্ড বিরতি
+
+                            await asyncio.to_thread(
+                                send_bot_msg,
+                                ADMIN_ID,
+                                f"⏰ **শিডিউল পোস্ট সম্পন্ন ({format_time_12h(current_hm)})!**\n"
+                                f"📢 চ্যানেল: `{settings['channel_id']}`\n"
+                                f"🎬 পুরনো ভিডিও থেকে **{posted_ok} টি** র‍্যান্ডম পোস্ট করা হয়েছে।"
+                            )
+                        else:
+                            await asyncio.to_thread(
+                                send_bot_msg,
+                                ADMIN_ID,
+                                "⚠️ শিডিউল সময় হয়েছিল, কিন্তু ডাটাবেসে কোনো পুরনো ভিডিও পাওয়া যায়নি।"
+                            )
+        except Exception as e:
+            print("Scheduler loop error:", e)
+
+        await asyncio.sleep(15)
+
+
+# ৩. বট অ্যাডমিন প্যানেল ও ম্যানুয়াল আপলোড পোলিং লুপ
 async def bot_polling_loop():
     global ADMIN_STATE
     offset = 0
@@ -195,7 +310,6 @@ async def bot_polling_loop():
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
 
-                # বাটন ক্লিক (Callback Query)
                 if "callback_query" in update:
                     cq = update["callback_query"]
                     user_id = cq["from"]["id"]
@@ -217,7 +331,39 @@ async def bot_polling_loop():
                         save_settings({"auto_post": new_state})
                         text, markup = build_admin_panel()
                         requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
-                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": f"Auto Post {'চালু' if new_state else 'বন্ধ'} করা হয়েছে!"})
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": f"Instant Auto Post {'চালু' if new_state else 'বন্ধ'} হয়েছে!"})
+
+                    elif action == "toggle_schedule":
+                        settings = get_settings()
+                        new_state = not settings["schedule_enabled"]
+                        if new_state and not settings["channel_id"]:
+                            requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "⚠️ আগে Public Channel সেট করুন!", "show_alert": True})
+                            continue
+                        if new_state and not settings["schedules"]:
+                            requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "⚠️ আগে অন্তত ১টি শিডিউল টাইম যোগ করুন!", "show_alert": True})
+                            continue
+                        save_settings({"schedule_enabled": new_state})
+                        text, markup = build_admin_panel()
+                        requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": f"Schedule Post {'চালু' if new_state else 'বন্ধ'} হয়েছে!"})
+
+                    elif action == "add_schedule":
+                        ADMIN_STATE = "WAITING_SCHEDULE"
+                        send_bot_msg(
+                            chat_id,
+                            "⏰ **বাংলাদেশ সময় (BD Time)** অনুযায়ী শিডিউল টাইম ও পোস্ট সংখ্যা লিখে পাঠান:\n\n"
+                            "📌 **ফরম্যাট:** `সময় = পোস্ট সংখ্যা`\n"
+                            "✅ **উদাহরণ ১ (একটি সময়):** `10:30 AM = 2`\n"
+                            "✅ **উদাহরণ ২ (একসাথে একাধিক সময়):**\n"
+                            "`10:00 AM = 2, 03:00 PM = 1, 09:30 PM = 3`"
+                        )
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id})
+
+                    elif action == "clear_schedules":
+                        save_settings({"schedules": [], "schedule_enabled": False})
+                        text, markup = build_admin_panel()
+                        requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
+                        requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "🗑 সব শিডিউল মুছে ফেলা হয়েছে!"})
 
                     elif action == "set_channel":
                         ADMIN_STATE = "WAITING_CHANNEL"
@@ -226,11 +372,7 @@ async def bot_polling_loop():
 
                     elif action == "set_ad_link":
                         ADMIN_STATE = "WAITING_AD_LINK"
-                        send_bot_msg(
-                            chat_id,
-                            "💰 আপনার **Adsterra / Monetag Direct Link** টি পেস্ট করে পাঠান (যেমন: `https://...`):\n\n"
-                            "*(অ্যাড লিংক বন্ধ/রিমুভ করতে চাইলে `off` লিখে পাঠান)*"
-                        )
+                        send_bot_msg(chat_id, "💰 আপনার **Adsterra / Monetag Direct Link** টি পেস্ট করে পাঠান (যেমন: `https://...`):\n\n*(অ্যাড লিংক বন্ধ করতে চাইলে `off` লিখে পাঠান)*")
                         requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id})
 
                     elif action == "refresh_panel":
@@ -238,7 +380,6 @@ async def bot_polling_loop():
                         requests.post(f"{BOT_API}/editMessageText", json={"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "Markdown", "reply_markup": markup})
                         requests.post(f"{BOT_API}/answerCallbackQuery", json={"callback_query_id": cq_id, "text": "আপডেট হয়েছে!"})
 
-                # মেসেজ হ্যান্ডলার
                 elif "message" in update:
                     msg = update["message"]
                     user_id = msg.get("from", {}).get("id")
@@ -253,6 +394,34 @@ async def bot_polling_loop():
                         ADMIN_STATE = None
                         panel_text, markup = build_admin_panel()
                         send_bot_msg(chat_id, panel_text, reply_markup=markup)
+
+                    elif ADMIN_STATE == "WAITING_SCHEDULE" and text and not text.startswith("/"):
+                        settings = get_settings()
+                        existing = {s["time"]: s["count"] for s in settings["schedules"]}
+                        entries = [item.strip() for item in text.replace("\n", ",").split(",") if item.strip()]
+                        added_count = 0
+
+                        for entry in entries:
+                            if "=" in entry:
+                                t_part, c_part = entry.split("=", 1)
+                                parsed_t = parse_user_time(t_part)
+                                try:
+                                    cnt = max(1, min(20, int(c_part.strip())))
+                                except ValueError:
+                                    cnt = 1
+                                if parsed_t:
+                                    existing[parsed_t] = cnt
+                                    added_count += 1
+
+                        if added_count > 0:
+                            new_schedules = [{"time": k, "count": existing[k]} for k in sorted(existing.keys())]
+                            save_settings({"schedules": new_schedules, "schedule_enabled": True})
+                            ADMIN_STATE = None
+                            send_bot_msg(chat_id, f"✅ **{added_count} টি** শিডিউল সেট ও চালু করা হয়েছে!")
+                            panel_text, markup = build_admin_panel()
+                            send_bot_msg(chat_id, panel_text, reply_markup=markup)
+                        else:
+                            send_bot_msg(chat_id, "⚠️ সঠিক ফরম্যাটে লিখুন। উদাহরণ: `10:00 AM = 2, 08:30 PM = 3`")
 
                     elif ADMIN_STATE == "WAITING_CHANNEL" and text and not text.startswith("/"):
                         channel_val = text.strip()
@@ -295,7 +464,8 @@ async def main():
     print(f"✅ User Client Active | Admin ID: {ADMIN_ID}")
     await asyncio.gather(
         user_client.run_until_disconnected(),
-        bot_polling_loop()
+        bot_polling_loop(),
+        scheduled_poster_loop()
     )
 
 
